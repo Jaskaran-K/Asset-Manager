@@ -3,10 +3,12 @@
     profiles.json   the profiles (hand edits are fine: the app reloads it when it's saved)
     settings.json   start_with_windows, run_as_admin, show_popup, popup_place, mode ("auto": the
                     profile follows the app in front; "manual": manual_profile everywhere),
-                    manual_profile, huion_tip_seen, tray_tip_seen, editor_geometry
+                    manual_profile, huion_tip_seen, tray_tip_seen, editor_geometry, pads (the
+                    EPOMAKER EK21's set-up), editor_pad
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -28,6 +30,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "huion_tip_seen": False,
     "tray_tip_seen": False,
     "editor_geometry": None,
+    "pads": {},  # (pads set up for KeyDial: pad id -> how; always replaced whole, never changed in place)
+    "editor_pad": "kd100",  # (the pad the editor shows)
+    "theme": None,  # (KeyDial's theme: None, the same as Asset Manager's; or a theme id: ui.keydial_look)
 }
 
 
@@ -64,10 +69,11 @@ def load_document() -> tuple[dict, str | None]:
         load_config(data)  # (checked, so the editor never starts from something the keys can't use)
     except (OSError, ValueError) as exc:  # (ConfigError and JSONDecodeError are ValueErrors)
         return presets.starter_document(), str(exc)
+    was = data.get("starter", 1)
     if upgrade_document(data):
         try:
             load_config(data)
-            backup = path.with_name(f"profiles.starter-{presets.STARTER_VERSION - 1}.json")
+            backup = path.with_name(f"profiles.starter-{was}.json")  # (the file as it was)
             if not backup.exists():
                 backup.write_bytes(path.read_bytes())
             _write(path, data)
@@ -90,9 +96,15 @@ def _merge_keys(profile: dict, starter: dict, old_buttons: dict) -> None:
 
 def upgrade_document(doc: dict) -> bool:
     """Bring profiles.json from an older KeyDial up to the current starter profiles (True if changed):
-    version 2 made Default a number pad, filled in Multimedia, and added Browsers."""
-    if doc.get("starter", 1) >= presets.STARTER_VERSION:
+    version 2 made Default a number pad, filled in Multimedia, and added Browsers; version 3 added the
+    EPOMAKER EK21's layouts."""
+    version = doc.get("starter", 1)
+    if version >= presets.STARTER_VERSION:
         return False
+    if version == 2:  # (only the pads are new since)
+        _add_pad_layouts(doc)
+        doc["starter"] = presets.STARTER_VERSION
+        return True
     by_name = {p.get("name"): p for p in doc.get("profiles", [])}
     if "Default" in by_name:
         _merge_keys(by_name["Default"], presets.DEFAULT, presets.DEFAULT_V1_BUTTONS)
@@ -104,8 +116,23 @@ def upgrade_document(doc: dict) -> bool:
     has_browsers = any("Browsers" == p.get("name") or browsers.TOKEN in (p.get("apps") or []) for p in doc["profiles"])
     if not has_browsers:
         doc["profiles"].append(presets.preset_for("Browsers"))
+    _add_pad_layouts(doc)
     doc["starter"] = presets.STARTER_VERSION
     return True
+
+
+def _add_pad_layouts(doc: dict) -> None:
+    """Version 3: an EPOMAKER EK21 layout for every profile that hasn't one (a starter profile's own, else
+    one made from its KD100 keys)."""
+    for profile in doc.get("profiles", []):
+        pads = profile.setdefault("pads", {})
+        if "ek21" in pads:
+            continue
+        preset = presets.preset_for(profile.get("name", ""))
+        if preset is not None:
+            pads["ek21"] = preset["pads"]["ek21"]
+        else:
+            pads["ek21"] = presets.ek21_from_kd100(profile, extras=False)
 
 
 def save_document(data: dict) -> None:
@@ -115,7 +142,7 @@ def save_document(data: dict) -> None:
 
 
 def load_settings() -> dict[str, Any]:
-    settings = dict(DEFAULT_SETTINGS)
+    settings = copy.deepcopy(DEFAULT_SETTINGS)
     try:
         saved = json.loads(settings_path().read_text(encoding="utf-8"))
         if isinstance(saved, dict):

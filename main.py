@@ -2465,6 +2465,9 @@ def main() -> None:
     app.setStyle("Fusion")
     app.setWindowIcon(app_icon())
     set_motion_mode(get_motion())
+    from ui import user_themes
+
+    user_themes.load_all()  # (themes added from Theme Studio files: the one picked may be one of them)
     apply_theme(get_theme(), app, get_background_texture())
     set_frost(get_glass_frost())
     install_popup_animations(app)

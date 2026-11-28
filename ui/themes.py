@@ -654,8 +654,18 @@ def current_texture_id() -> str:
     return _current_texture_id
 
 
+# A theme added from a Theme Studio file can have a background of its own (ui.user_themes): theme id ->
+# (its background, the folder its tile is drawn into). It takes the place of the texture setting.
+THEME_BACKGROUNDS: dict[str, tuple[dict, Path]] = {}
+
+
 def build_stylesheet(theme_id: str, texture_id: str = "none") -> str:
     tokens = theme_tokens(theme_id)
+    own = THEME_BACKGROUNDS.get(theme_id)
+    if own is not None and own[0].get("kind", "none") != "none":
+        from ui.theme_pack import tile_file
+
+        return stylesheet_from(tokens, tile_file(own[0], QColor(tokens["texture_ink"]), own[1]))
     if not texture_id or texture_id == "none":  # (no texture: ui.backgrounds, and numpy, aren't needed: KeyDial)
         return stylesheet_from(tokens, None)
     from ui.backgrounds import tile_path

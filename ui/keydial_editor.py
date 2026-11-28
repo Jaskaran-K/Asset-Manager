@@ -23,12 +23,15 @@ from PySide6.QtWidgets import (
 
 from core.keydial import browsers, document, presets, store
 from core.keydial.actions import describe
+from core.keydial.pads import ALL_PADS, EK21, PADS, buttons_for
 from core.keydial.profiles import DEFAULT_PROFILE
 from core.keydial.protocol import DIAL_BUTTON
 from ui.controls import ghost_button, section_heading, segmented
 from ui.duotone import IconLabel, duotone_icon
 from ui.keydial_actions import KEY_KINDS, ActionEditor, DialModesEditor
 from ui.keydial_device import KD100View
+from ui.keydial_labels import key_labels
+from ui.keydial_pad_view import PadView
 from ui.themes import theme_color
 
 # Starter layouts -> the app Asset Manager knows them as (core.apps), for "found on this PC"
@@ -212,6 +215,9 @@ class KeyDialWindow(QMainWindow):
         self.setMinimumSize(1040, 700)
         self.doc, error = service.document()
         self.profile = DEFAULT_PROFILE
+        self.layer = 1
+        pad = service.settings.get("editor_pad", "kd100")
+        self.pad = pad if pad in ALL_PADS else "kd100"
         self.selected: Optional[str] = None  # a button, or None: the profile itself
         self._loading = False
         self._save_timer = QTimer(self)
@@ -225,8 +231,10 @@ class KeyDialWindow(QMainWindow):
         service.button_event.connect(self._on_button)
         service.front_changed.connect(self._on_front)
         service.state_changed.connect(self._on_engine_state)
+        service.pads_changed.connect(self._on_status)
         service.mode_changed.connect(self._refresh_mode)
         service.profiles_changed.connect(self._refresh_mode)
+        self._set_tip()
         self._refresh_profiles()
         self.select_profile(service.front_profile if document.find(self.doc, service.front_profile) else DEFAULT_PROFILE)
         self._on_status()
@@ -253,6 +261,13 @@ class KeyDialWindow(QMainWindow):
         title.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         header.addWidget(title)
         header.addSpacing(18)
+        self.pad_track, self.pad_group = segmented(
+            (("kd100", "KD100", "The Huion KD100's keys and dial"),
+             ("ek21", "EK21", "The EPOMAKER EK21's keys and knob")),
+            self.pad, central)
+        self.pad_group.buttonClicked.connect(self._on_pad_button)
+        header.addWidget(self.pad_track)
+        header.addSpacing(10)
         self.mode_track, self.mode_group = segmented(
             (("auto", "Auto", "Auto mode: the profile follows the app in front"),
              ("manual", "Manual", "Manual mode: the profile you pick here, in every app")),
@@ -267,6 +282,10 @@ class KeyDialWindow(QMainWindow):
         header.addStretch(1)
         self.status_chip = StatusChip(central)
         header.addWidget(self.status_chip)
+        self.pad_button = ghost_button("keydial", "Set the pad up for KeyDial, check its keys, or give it its normal keys "
+                                       "back", "Set Up Pad...", parent=central)
+        self.pad_button.clicked.connect(self.open_pad_settings)
+        header.addWidget(self.pad_button)
         self.pause_button = ghost_button("pause", "Pause: the KD100's keys do nothing until you resume", "Pause",
                                          checkable=True, parent=central)
         self.pause_button.toggled.connect(self._on_pause)
@@ -326,15 +345,28 @@ class KeyDialWindow(QMainWindow):
 
         middle = QVBoxLayout()
         middle.setSpacing(6)
-        self.device = KD100View(central)
-        self.device.picked.connect(self.select)
-        middle.addWidget(self.device, 1)
+        self.layer_track, self.layer_group = segmented(
+            tuple((str(n), f"Layer {n}", "The profile's usual keys" if n == 1 else
+                   f"Layer {n}: keys set here replace layer 1's while it's on (a key set to Layer opens it)")
+                  for n in (1, 2, 3, 4)), "1", central)
+        self.layer_group.buttonClicked.connect(self._on_layer_button)
+        self.layer_track.setMaximumWidth(420)
+        middle.addWidget(self.layer_track, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.devices = {"kd100": KD100View(central), "ek21": PadView(EK21, central)}
+        self.device_stack = QStackedWidget(central)
+        for view in self.devices.values():
+            view.picked.connect(self.select)
+            view.installEventFilter(self)
+            self.device_stack.addWidget(view)
+        self.device = self.devices[self.pad]
+        self.device_stack.setCurrentWidget(self.device)
+        middle.addWidget(self.device_stack, 1)
         self.modes_label = QLabel(central)
         self.modes_label.setObjectName("pageHint")
         self.modes_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.modes_label.setTextFormat(Qt.TextFormat.RichText)
         middle.addWidget(self.modes_label)
-        tip = QLabel("Tip: press a key on your KD100 to pick it here. Click empty space for the profile's settings", central)
+        self.tip = tip = QLabel(central)
         tip.setObjectName("pageHint")
         tip.setAlignment(Qt.AlignmentFlag.AlignCenter)
         middle.addWidget(tip)
@@ -363,7 +395,6 @@ class KeyDialWindow(QMainWindow):
         self.saved_label = QLabel(central)
         self.saved_label.setObjectName("pageHint")
         root.addWidget(self.saved_label)
-        self.device.installEventFilter(self)
 
     def _panel(self) -> tuple[QWidget, QVBoxLayout]:
         panel = QWidget()
@@ -474,6 +505,14 @@ class KeyDialWindow(QMainWindow):
 
     # -- showing ---------------------------------------------------------------------------------
     def show_and_raise(self) -> None:
+        from ui.keydial_look import keydial_theme
+        from ui.themes import current_theme_id
+
+        if keydial_theme(self.service.settings) != current_theme_id():  # (Asset Manager's theme changed since)
+            from ui.keydial_look import apply_keydial_theme
+
+            apply_keydial_theme(self.service.settings)
+            self.theme_changed()
         self._reload_if_changed()
         self.show()
         if self.isMinimized():
@@ -548,30 +587,22 @@ class KeyDialWindow(QMainWindow):
         self.select(self.selected)
 
     def _refresh_device(self) -> None:
-        resolved = document.resolve(self.doc, self.profile)
-        labels = {}
-        inherits = resolved["parent"] is not None
-        for button, spec in resolved["buttons"].items():
-            name = resolved["labels"].get(button, "")
-            does = describe(spec)
-            sub = does if name and name.lower() != does.lower() else ""  # (not "Mute" twice)
-            labels[button] = (name or does, sub, inherits and button not in resolved["own"])
-        for n in range(18):  # (keys the profile leaves unset do nothing)
-            labels.setdefault(f"K{n + 1}", ("", "Nothing", False))
-        self.device.set_labels(labels)
+        resolved = document.resolve(self.doc, self.profile, self.pad)
+        fn_choice = (self.service.pad_info(self.pad) or {}).get("fn")
+        self.device.set_labels(key_labels(self.doc, self.profile, self.pad, self.layer, fn_choice))
         modes = resolved["dial"]
         if modes:
-            index = self.service.mode_index(self.profile, len(modes))
+            index = self.service.mode_index(self.profile, len(modes), self.pad)
             current = modes[index]
             self.device.set_dial_text(f"Dial: {current.get('name', '')}",
                                       f"right: {describe(current.get('cw'))} · left: {describe(current.get('ccw'))}")
             accent = theme_color("accent_text").name()
             parts = [f"<b style='color:{accent}'>{m.get('name', '')}</b>" if n == index else m.get("name", "")
                      for n, m in enumerate(modes)]
-            self.modes_label.setText("Dial modes: " + " · ".join(parts))
+            self.modes_label.setText(f"{self._dial_word()} modes: " + " · ".join(parts))
         else:
-            self.device.set_dial_text("Dial", "no modes yet")
-            self.modes_label.setText("The dial has no modes in this profile: pick the dial to add some")
+            self.device.set_dial_text(self._dial_word(), "no modes yet")
+            self.modes_label.setText(f"The {self._dial_word().lower()} has no modes in this profile: pick it to add some")
 
     @Slot(str)
     def select(self, button: Optional[str]) -> None:
@@ -590,13 +621,24 @@ class KeyDialWindow(QMainWindow):
             self._loading = False
 
     def _profile_word(self) -> str:
-        return f"{self.profile} profile"
+        return f"{self.profile} profile" + ("" if self.pad == "kd100" else f" \u00b7 {PADS[self.pad].name.split()[-1]} layout")
+
+    def _dial_word(self) -> str:
+        return "Dial" if self.pad == "kd100" else "Knob"
+
+    def _fn_kept(self, button: str) -> bool:
+        """The pad's Fn key, set up to stay Fn (choice A): not a KeyDial key."""
+        model = PADS.get(self.pad)
+        return model is not None and button == model.fn_key and (self.service.pad_info(self.pad) or {}).get("fn") == "keep"
 
     def _show_key(self, button: str) -> None:
-        resolved = document.resolve(self.doc, self.profile)
+        resolved = document.resolve(self.doc, self.profile, self.pad, self.layer)
         spec = resolved["buttons"].get(button)
         label = resolved["labels"].get(button, "")
-        self.key_over.setText(f"KEY {button[1:]}")
+        if self.pad == "kd100":
+            self.key_over.setText(f"KEY {button[1:]}")
+        else:
+            self.key_over.setText(f"THE {PADS[self.pad].key(button).printed} KEY")
         self.key_title.setText(label or describe(spec))
         self.key_sub.setText(self._profile_word())
         self.name_edit.setText(label)
@@ -605,14 +647,23 @@ class KeyDialWindow(QMainWindow):
         self.key_editor.set_spec(spec)
         inherits = resolved["parent"] is not None
         self.same_box.setVisible(inherits)
-        self.same_box.setText(f"Same as the {resolved['parent']} profile" if inherits else "")
+        self.same_box.setText(("Same as Layer 1" if self.layer > 1 else f"Same as the {resolved['parent']} profile")
+                              if inherits else "")
         self.same_box.setChecked(inherits and button not in resolved["own"])
+        kept = self._fn_kept(button)
+        for widget in (self.name_edit, self.key_editor, self.same_box):
+            widget.setEnabled(not kept)
+        if kept:
+            self.key_title.setText("Fn (the pad's own)")
+            self.key_sub.setText("Set up to stay Fn: Set Up Pad... changes that")
+        elif self.pad != "kd100" and button == PADS[self.pad].fn_key:
+            self.key_sub.setText(self._profile_word() + " \u00b7 tapped (held, it's Fn)")
         self.panels.setCurrentWidget(self.key_panel)
 
     def _show_dial(self) -> None:
-        resolved = document.resolve(self.doc, self.profile)
-        self.dial_over.setText("DIAL")
-        self.dial_title.setText("Dial Modes")
+        resolved = document.resolve(self.doc, self.profile, self.pad)
+        self.dial_over.setText(self._dial_word().upper())
+        self.dial_title.setText(f"{self._dial_word()} Modes")
         self.dial_sub.setText(f"{self._profile_word()} · drag to reorder")
         inherits = resolved["parent"] is not None
         self.dial_same.setVisible(inherits)
@@ -621,7 +672,7 @@ class KeyDialWindow(QMainWindow):
         self.press_editor.set_mode_names([m.get("name", "") for m in resolved["dial"]])
         self.press_editor.set_profile_names(document.profile_names(self.doc))
         self.modes_editor.set_profile_names(document.profile_names(self.doc))
-        self.press_editor.set_spec(resolved["buttons"].get(DIAL_BUTTON))
+        self.press_editor.set_spec(document.resolve(self.doc, self.profile, self.pad, self.layer)["buttons"].get(DIAL_BUTTON))
         self.panels.setCurrentWidget(self.dial_panel)
 
     def _show_profile(self) -> None:
@@ -665,7 +716,7 @@ class KeyDialWindow(QMainWindow):
             return
         label = self.name_edit.text().strip()
         spec = self.key_editor.spec()
-        document.set_button(self.doc, self.profile, self.selected, spec, label)
+        document.set_button(self.doc, self.profile, self.selected, spec, label, self.pad, self.layer)
         self.key_title.setText(label or describe(spec))
         if self.same_box.isChecked():
             self._loading = True
@@ -677,18 +728,18 @@ class KeyDialWindow(QMainWindow):
         if self._loading or not self.selected:
             return
         if same:
-            document.clear_button(self.doc, self.profile, self.selected)
+            document.clear_button(self.doc, self.profile, self.selected, self.pad, self.layer)
         else:
-            resolved = document.resolve(self.doc, self.profile)
+            resolved = document.resolve(self.doc, self.profile, self.pad, self.layer)
             document.set_button(self.doc, self.profile, self.selected, resolved["buttons"].get(self.selected),
-                                resolved["labels"].get(self.selected, ""))
+                                resolved["labels"].get(self.selected, ""), self.pad, self.layer)
         self._changed()
         self.select(self.selected)
 
     def _on_modes(self, modes: list) -> None:
         if self._loading:
             return
-        document.set_dial(self.doc, self.profile, modes)
+        document.set_dial(self.doc, self.profile, modes, self.pad)
         if self.dial_same.isChecked():
             self._loading = True
             self.dial_same.setChecked(False)
@@ -700,16 +751,16 @@ class KeyDialWindow(QMainWindow):
         if self._loading:
             return
         if same:
-            document.clear_dial(self.doc, self.profile)
+            document.clear_dial(self.doc, self.profile, self.pad)
         else:
-            document.set_dial(self.doc, self.profile, document.resolve(self.doc, self.profile)["dial"])
+            document.set_dial(self.doc, self.profile, document.resolve(self.doc, self.profile, self.pad)["dial"], self.pad)
         self._changed()
         self.select(DIAL_BUTTON)
 
     def _on_press_edit(self, spec: Any) -> None:
         if self._loading:
             return
-        document.set_button(self.doc, self.profile, DIAL_BUTTON, spec)
+        document.set_button(self.doc, self.profile, DIAL_BUTTON, spec, None, self.pad, self.layer)
         self._changed()
 
     def _on_rename(self) -> None:
@@ -841,6 +892,8 @@ class KeyDialWindow(QMainWindow):
         top.setCheckable(True)
         top.setChecked(settings.get("popup_place") == "top")
         menu.addSeparator()
+        look = menu.addAction("Look...")
+        look.setToolTip("KeyDial's theme: Asset Manager's, a built-in one, or your own from the Theme Studio")
         folder = menu.addAction("Open the Profiles Folder")
         menu.setToolTipsVisible(True)
         chosen = menu.exec(self.settings_button.mapToGlobal(self.settings_button.rect().bottomLeft()))
@@ -862,9 +915,76 @@ class KeyDialWindow(QMainWindow):
                 self.service.set_setting("show_popup", popup.isChecked())
         elif chosen is top:
             self.service.set_setting("popup_place", "top" if top.isChecked() else "bottom")
+        elif chosen is look:
+            self.open_look()
         elif chosen is folder and hasattr(os, "startfile"):
             store.DATA_DIR.mkdir(parents=True, exist_ok=True)
             os.startfile(str(store.DATA_DIR))
+
+    def _on_layer_button(self, button) -> None:
+        self.show_layer(int(button.property("value")))
+
+    def show_layer(self, layer: int) -> None:
+        """Show (and edit) one of the profile's layers on this pad: 1 to 4."""
+        self.layer = layer
+        for button in self.layer_group.buttons():
+            button.setChecked(button.property("value") == str(layer))
+        self._refresh_device()
+        self.select(self.selected)
+
+    def _on_pad_button(self, button) -> None:
+        self.show_pad(button.property("value"))
+
+    def show_pad(self, pad: str) -> None:
+        """Show (and edit) a pad's layout: "kd100" or "ek21"."""
+        if pad not in ALL_PADS:
+            return
+        self.pad = pad
+        for button in self.pad_group.buttons():
+            button.setChecked(button.property("value") == pad)
+        self.device = self.devices[pad]
+        self.device_stack.setCurrentWidget(self.device)
+        self.service.set_setting("editor_pad", pad)
+        self._set_tip()
+        if self.selected and self.selected not in buttons_for(pad):
+            self.selected = None
+        self._refresh_device()
+        self.select(self.selected)
+        self._on_status()
+
+    def open_look(self) -> None:
+        from ui.keydial_look import LookDialog
+
+        LookDialog(self.service, self).exec()
+
+    def theme_changed(self) -> None:
+        """A new theme (KeyDial's Look): repaint what's drawn by hand, and the warning banner's colours."""
+        self.banner.setStyleSheet(
+            f"#kdBanner {{ background: {theme_color('warn_bg').name()}; border: 1px solid {theme_color('warn_border').name()};"
+            f" border-radius: 9px; }} #kdBanner QLabel {{ color: {theme_color('warn_text').name()}; background: transparent; }}")
+        self._refresh_device()
+        for view in self.devices.values():
+            view.update()
+        self.profile_list.viewport().update()
+        self.status_chip.update()
+
+    def _set_tip(self) -> None:
+        name = "KD100" if self.pad == "kd100" else PADS[self.pad].name.split()[-1]
+        self.tip.setText(f"Tip: press a key on your {name} to pick it here. Click empty space for the profile's settings")
+
+    @Slot()
+    def open_pad_settings(self) -> None:
+        model = PADS.get(self.pad)
+        if model is None:
+            return
+        from ui.keydial_pad_setup import PadDialog, SetUpPadDialog
+
+        if self.service.pad_info(model.id) is None:
+            SetUpPadDialog(self.service, model, self).exec()
+        else:
+            PadDialog(self.service, model, self).exec()
+        self._on_status()
+        self.select(self.selected)
 
     @Slot()
     def _refresh_mode(self) -> None:
@@ -893,7 +1013,13 @@ class KeyDialWindow(QMainWindow):
 
     @Slot()
     def _on_status(self, *_args) -> None:
-        self.status_chip.set_state(self.service.status_text(), self.service.connected() and not self.service.engine.paused)
+        text, good = self.service.pad_status(self.pad)
+        self.status_chip.set_state(text, good)
+        if self.pad == "kd100":
+            self.pad_button.setVisible(False)
+        else:
+            self.pad_button.setVisible(True)
+            self.pad_button.setText("Set Up Pad..." if self.service.pad_info(self.pad) is None else "Pad...")
         paused = self.service.engine.paused
         if self.pause_button.isChecked() != paused:
             self.pause_button.blockSignals(True)
@@ -901,9 +1027,11 @@ class KeyDialWindow(QMainWindow):
             self.pause_button.blockSignals(False)
         self.pause_button.setText("Resume" if paused else "Pause")
 
-    @Slot(str, bool)
-    def _on_button(self, button: str, down: bool) -> None:
-        self.device.set_pressed(button, down)
+    @Slot(str, bool, str)
+    def _on_button(self, button: str, down: bool, pad: str = "kd100") -> None:
+        if pad != self.pad and down and self.isActiveWindow():
+            self.show_pad(pad)  # (a key pressed on the other pad: show that one)
+        self.devices[pad].set_pressed(button, down)
         if down and self.isActiveWindow():
             self.select(button)
 
@@ -918,7 +1046,7 @@ class KeyDialWindow(QMainWindow):
 
     # -- the window ------------------------------------------------------------------------------
     def eventFilter(self, watched, event) -> bool:
-        if watched is self.device and event.type() == event.Type.MouseButtonPress:
+        if watched in self.devices.values() and event.type() == event.Type.MouseButtonPress:
             if self.device.button_at(event.position()) is None:
                 self.select(None)
         return super().eventFilter(watched, event)

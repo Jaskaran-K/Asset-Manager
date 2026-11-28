@@ -29,9 +29,12 @@ else:  # pragma: no cover - toolkit targets Windows
 
 
 # A tap's timing (seconds): between one key going down and the next, and how long the key is held.
-# About 20 ms a combo in all: fast enough for quick taps, slow enough for every app to see it.
+# A combo takes about 20 ms: slow enough for apps that check whether Ctrl is still down as they handle
+# the key. A single key has no modifier to wait for, so it's held only briefly: the KD100's dial sends
+# about 50 steps a second spun fast (measured), and each step's key has to be done before the next.
 KEY_GAP = 0.004
 KEY_HOLD = 0.012
+KEY_HOLD_SINGLE = 0.004
 
 
 class SystemOutput:
@@ -85,7 +88,7 @@ class SystemOutput:
                     self._sleep(KEY_GAP)
                 self._kb.press(k)
                 pressed.append(k)
-            self._sleep(KEY_HOLD)
+            self._sleep(KEY_HOLD if len(keys) > 1 else KEY_HOLD_SINGLE)
         finally:
             for n, k in enumerate(reversed(pressed)):
                 if n:

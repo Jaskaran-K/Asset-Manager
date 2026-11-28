@@ -40,13 +40,15 @@ ALL_BUTTONS: tuple[str, ...] = tuple(key_name(i) for i in range(1, NUM_KEYS + 1)
 
 @dataclass(frozen=True)
 class ButtonEvent:
-    button: str  # "K1".."K18" or "DIAL"
+    button: str  # "K1".."K18" or "DIAL" (another pad: its key ids, core.keydial.pads)
     pressed: bool
+    pad: str = "kd100"
 
 
 @dataclass(frozen=True)
 class DialEvent:
     step: int  # +1 clockwise, -1 counter-clockwise
+    pad: str = "kd100"
 
 
 Event = Union[ButtonEvent, DialEvent]

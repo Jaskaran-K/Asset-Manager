@@ -14,8 +14,13 @@
       "apps": ["krita.exe"],
       "inherits": "Default",          # start from Default's buttons/dial
       "buttons": {"K1": "ctrl+z"},    # override just these
-      "labels": {"K1": "Undo"}        # names shown on the keys in the editor (optional)
+      "labels": {"K1": "Undo"},       # names shown on the keys in the editor (optional)
+      "pads": {"ek21": {"buttons": {"N7": "w"}, "labels": {}, "dial": []}}
     }
+    # The KD100's keys are the profile's own "buttons" / "labels" / "dial"; another pad's (the
+    # EPOMAKER EK21: core.keydial.pads) are under "pads", inherited the same way. Either can have
+    # "layers": {"2": {"buttons": {...}, "labels": {...}}, "3": ..., "4": ...}: keys a layer doesn't
+    # set do what they do on layer 1 (a key with a "layer" action opens one).
     # "apps": ["@browsers"] matches every web browser (core.keydial.browsers)
   ]
 }
@@ -32,7 +37,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import browsers
-from .actions import Action, ConfigError, Hold, parse_action
+from .actions import Action, ConfigError, Hold, Layer, ShowLayout, parse_action
+from .pads import PADS
 from .protocol import ALL_BUTTONS
 
 DEFAULT_PROFILE = "Default"
@@ -46,12 +52,49 @@ class DialModeSpec:
 
 
 @dataclass
+class LayerKeys:
+    """A layer's own keys (2 to 4): the rest are layer 1's."""
+    buttons: dict[str, Optional[Action]] = field(default_factory=dict)
+    labels: dict[str, str] = field(default_factory=dict)
+
+
+def _copy_layers(layers: dict) -> dict:
+    return {n: LayerKeys(dict(k.buttons), dict(k.labels)) for n, k in layers.items()}
+
+
+@dataclass
+class PadLayout:
+    """What a pad's keys and knob do in a profile."""
+    buttons: dict[str, Optional[Action]] = field(default_factory=dict)
+    dial: list[DialModeSpec] = field(default_factory=list)
+    labels: dict[str, str] = field(default_factory=dict)
+    layers: dict[int, LayerKeys] = field(default_factory=dict)
+
+    def action(self, button: str, layer: int = 1) -> Optional[Action]:
+        own = self.layers.get(layer)
+        if layer > 1 and own is not None and button in own.buttons:
+            return own.buttons[button]
+        return self.buttons.get(button)
+
+
+@dataclass
 class Profile:
     name: str
     apps: frozenset[str] = frozenset()
     buttons: dict[str, Optional[Action]] = field(default_factory=dict)
     dial: list[DialModeSpec] = field(default_factory=list)
     labels: dict[str, str] = field(default_factory=dict)
+    pads: dict[str, PadLayout] = field(default_factory=dict)  # (pads besides the KD100)
+    layers: dict[int, LayerKeys] = field(default_factory=dict)  # (the KD100's layers 2 to 4)
+
+    def action(self, button: str, layer: int = 1) -> Optional[Action]:
+        return PadLayout.action(self, button, layer)
+
+    def layout(self, pad: str = "kd100"):
+        """The pad's layout: the profile itself for the KD100 (buttons / dial / labels), else its PadLayout."""
+        if pad == "kd100":
+            return self
+        return self.pads.get(pad) or PadLayout()
 
 
 @dataclass
@@ -87,10 +130,27 @@ def _parse_dial(raw: Any, where: str) -> list[DialModeSpec]:
             raise ConfigError(f"{w}: unexpected field(s) {sorted(extra)}")
         cw = parse_action(m.get("cw"), f"{w} cw")
         ccw = parse_action(m.get("ccw"), f"{w} ccw")
-        if isinstance(cw, Hold) or isinstance(ccw, Hold):
-            raise ConfigError(f"{w}: 'hold' doesn't make sense on the dial")
+        if any(isinstance(a, (Hold, Layer, ShowLayout)) for a in (cw, ccw)):
+            raise ConfigError(f"{w}: holding (keys, a layer, the layout) doesn't make sense on the dial")
         modes.append(DialModeSpec(m["name"], cw, ccw))
     return modes
+
+
+def _parse_layers(raw: Any, layers: dict, known, where: str) -> None:
+    """A section's "layers" into layers (on top of what it inherited)."""
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: 'layers' must map 2, 3 and 4 to their keys")
+    for name, section in raw.items():
+        if name not in ("2", "3", "4") or not isinstance(section, dict):
+            raise ConfigError(f"{where}: layer {name!r} (layers 2 to 4 can be set)")
+        layer = layers.setdefault(int(name), LayerKeys())
+        for btn, spec in (section.get("buttons") or {}).items():
+            if btn not in known:
+                raise ConfigError(f"{where} layer {name}: unknown key {btn!r}")
+            layer.buttons[btn] = parse_action(spec, f"{where} layer {name} {btn}")
+        layer.labels.update({k: v for k, v in (section.get("labels") or {}).items() if k in known and isinstance(v, str)})
 
 
 def load_config(data: Any) -> Config:
@@ -105,7 +165,7 @@ def load_config(data: Any) -> Config:
         where = f"profile {name!r}"
         if name in by_name:
             raise ConfigError(f"{where}: duplicate profile name")
-        extra = set(raw) - {"name", "apps", "inherits", "buttons", "dial", "labels"}
+        extra = set(raw) - {"name", "apps", "inherits", "buttons", "dial", "labels", "pads", "layers"}
         if extra:
             raise ConfigError(f"{where}: unexpected field(s) {sorted(extra)}")
 
@@ -118,6 +178,9 @@ def load_config(data: Any) -> Config:
             prof.buttons = dict(parent.buttons)
             prof.dial = list(parent.dial)
             prof.labels = dict(parent.labels)
+            prof.pads = {pad: PadLayout(dict(lay.buttons), list(lay.dial), dict(lay.labels), _copy_layers(lay.layers))
+                         for pad, lay in parent.pads.items()}
+            prof.layers = _copy_layers(parent.layers)
 
         apps = raw.get("apps", [])
         if not isinstance(apps, list) or not all(isinstance(a, str) for a in apps):
@@ -141,6 +204,26 @@ def load_config(data: Any) -> Config:
 
         if "dial" in raw:
             prof.dial = _parse_dial(raw["dial"], where)
+        _parse_layers(raw.get("layers"), prof.layers, ALL_BUTTONS, where)
+
+        pads = raw.get("pads", {})
+        if not isinstance(pads, dict):
+            raise ConfigError(f"{where}: 'pads' must map pad names to their keys")
+        for pad, section in pads.items():
+            if pad not in PADS or not isinstance(section, dict):
+                raise ConfigError(f"{where}: unknown pad {pad!r}")
+            pad_where = f"{where} {PADS[pad].name}"
+            layout = prof.pads.setdefault(pad, PadLayout())
+            known = PADS[pad].button_ids
+            for btn, spec in (section.get("buttons") or {}).items():
+                if btn not in known:
+                    raise ConfigError(f"{pad_where}: unknown key {btn!r}")
+                layout.buttons[btn] = parse_action(spec, f"{pad_where} {btn}")
+            layout.labels.update({k: v for k, v in (section.get("labels") or {}).items()
+                                  if k in known and isinstance(v, str)})
+            if "dial" in section:
+                layout.dial = _parse_dial(section["dial"], pad_where)
+            _parse_layers(section.get("layers"), layout.layers, known, pad_where)
 
         profiles.append(prof)
         by_name[name] = prof

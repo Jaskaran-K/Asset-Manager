@@ -32,7 +32,7 @@ from typing import Any, Callable, Optional
 
 import shiboken6
 from PySide6.QtCore import QObject, QSize, Qt, QThread, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QLinearGradient, QPainter, QPixmap, QTextCursor
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -140,7 +140,9 @@ from core.version import APP_NAME, APP_VERSION, GITHUB_URL
 from core.video_tools import find_ffmpeg
 from ui.animations import set_motion_mode
 from ui.backgrounds import TEXTURES, render_tile
-from ui.controls import SettingCard, section_heading, segmented
+from ui.controls import SettingCard, ghost_button, section_heading, segmented
+from ui import theme_pack, user_themes
+from ui.theme_swatches import theme_background, theme_swatch
 from ui.duotone import IconLabel, duotone_icon, set_icon
 from ui.folder_rules_dialog import FolderRulesPage
 from ui.glass import set_frost
@@ -154,7 +156,7 @@ from ui.icons import (
 )
 from ui import shortcuts
 from ui.tag_widgets import next_tag_color, run_job
-from ui.themes import THEMES, apply_theme_soon, current_theme_id, parse_color, theme_color
+from ui.themes import THEMES, apply_theme_soon, current_theme_id, theme_color
 from ui.views import HEADING_ROLE
 
 # Data roles on category tree items
@@ -856,44 +858,9 @@ class CategoriesPage(QWidget):
 # ----------------------------------------------------------------------
 # General > Appearance
 # ----------------------------------------------------------------------
-def _theme_background(theme_id: str, width: int, height: int) -> QBrush:
-    """Brush for a theme's window background (a colour, or a gradient: Dark Purple's)."""
-    from ui.theme_pack import gradient_stops
-
-    value = THEMES[theme_id]["window_bg"]
-    stops = gradient_stops(value)
-    if stops:
-        background = QLinearGradient(0, 0, width, height)
-        for at, color in stops:
-            background.setColorAt(at, parse_color(color))
-        return QBrush(background)
-    return QBrush(parse_color(value))
-
-
-def _theme_swatch(theme_id: str, width: int = 64, height: int = 40) -> QPixmap:
-    """Miniature preview of a theme: background, toolbar strip, sidebar and accent."""
-    t = THEMES[theme_id]
-    pix = QPixmap(width, height)
-    pix.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-    p.setBrush(_theme_background(theme_id, width, height))
-    p.setPen(QColor(t["button_border"]))
-    p.drawRoundedRect(0, 0, width - 1, height - 1, 6, 6)
-
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(t["button"]))
-    p.drawRoundedRect(4, 4, width - 9, 7, 2, 2)
-    p.setBrush(QColor(t["accent"]))
-    p.drawRoundedRect(5, 5, 12, 5, 2, 2)
-    p.drawRoundedRect(4, 15, 16, 5, 2, 2)
-    p.setBrush(QColor(t["thumb_border"]))
-    for i in range(3):
-        p.drawRoundedRect(25 + i * 12, 15, 9, 9, 2, 2)
-        p.drawRoundedRect(25 + i * 12, 27, 9, 9, 2, 2)
-    p.end()
-    return pix
+# (the theme previews: ui.theme_swatches, which KeyDial's Look window uses too)
+_theme_background = theme_background
+_theme_swatch = theme_swatch
 
 
 def _texture_swatch(theme_id: str, texture_id: str, width: int = 56, height: int = 36) -> QPixmap:
@@ -939,6 +906,24 @@ class _SwatchGrid(QWidget):
             button.setParent(self)
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._arrange(len(buttons))
+
+    def add(self, button: QWidget) -> None:
+        """One more button (a theme added from a file)."""
+        button.setParent(self)
+        button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._buttons.append(button)
+        self._relayout()
+
+    def remove(self, button: QWidget) -> None:
+        if button in self._buttons:
+            self._buttons.remove(button)
+            self._grid.removeWidget(button)
+            button.deleteLater()
+            self._relayout()
+
+    def _relayout(self) -> None:
+        self._columns = 0
+        self._arrange(max(1, (self.width() + 8) // (self._widest() + 8)) if self.width() > 0 else len(self._buttons))
 
     def _widest(self) -> int:
         return max(button.sizeHint().width() for button in self._buttons)
@@ -992,24 +977,26 @@ class AppearancePage(QWidget):
 
         # --- Look ---
         layout.addWidget(section_heading("Look"))
-        theme_card = SettingCard("Theme", "Each one colours the whole app, its windows and viewers.")
+        theme_card = SettingCard("Theme", "Each one colours the whole app, its windows and viewers. Add your own: a "
+                                          "theme file made in the Theme Studio (it shows in KeyDial too).")
         self.theme_group = QButtonGroup(self)
         self.theme_group.setExclusive(True)
         self.theme_buttons: dict[str, QPushButton] = {}
-        for tid, tokens in THEMES.items():
-            btn = QPushButton(tokens["label"])
-            btn.setToolTip(f"Switch to {tokens['label']} (previewed now; Save keeps it)")
-            btn.setObjectName("themeCard")
-            btn.setCheckable(True)
-            btn.setIcon(QIcon(_theme_swatch(tid)))
-            btn.setIconSize(QSize(64, 40))
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _checked=False, t=tid: self._on_theme_clicked(t))
-            self.theme_group.addButton(btn)
-            self.theme_buttons[tid] = btn
+        for tid in THEMES:
+            self._theme_button(tid)
         self.theme_buttons.get(theme_id, self.theme_buttons["dark"]).setChecked(True)
-        theme_card.add_below(_SwatchGrid(list(self.theme_buttons.values())))
+        self.btn_add_theme = ghost_button("add", "Add a theme made in the Theme Studio (a .amtheme file)",
+                                          "Add a Theme File...")
+        self.btn_add_theme.clicked.connect(self._add_theme_file)
+        self.btn_remove_theme = ghost_button("close", "Remove the theme added from a file that's picked (the file it "
+                                             "came from stays)", "Remove")
+        self.btn_remove_theme.clicked.connect(self._remove_theme)
+        theme_card.add_control(self.btn_add_theme)
+        theme_card.add_control(self.btn_remove_theme)
+        self.theme_grid = _SwatchGrid(list(self.theme_buttons.values()))
+        theme_card.add_below(self.theme_grid)
         layout.addWidget(theme_card)
+        self._refresh_remove()
 
         texture_card = SettingCard("Background texture", "A faint pattern behind the window and the grid.")
         self.texture_group = QButtonGroup(self)
@@ -1183,10 +1170,67 @@ class AppearancePage(QWidget):
     def thumbnail_size(self) -> int:
         return self.slider_size.value()
 
+    def _theme_button(self, tid: str) -> QPushButton:
+        tokens = THEMES[tid]
+        btn = QPushButton(tokens["label"])
+        btn.setToolTip(f"Switch to {tokens['label']} (previewed now; Save keeps it)"
+                       + (" \u00b7 a theme added from a Theme Studio file" if user_themes.is_user(tid) else ""))
+        btn.setObjectName("themeCard")
+        btn.setCheckable(True)
+        btn.setIcon(QIcon(_theme_swatch(tid)))
+        btn.setIconSize(QSize(64, 40))
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.clicked.connect(lambda _checked=False, t=tid: self._on_theme_clicked(t))
+        self.theme_group.addButton(btn)
+        self.theme_buttons[tid] = btn
+        return btn
+
     def _on_theme_clicked(self, theme_id: str) -> None:
         if theme_id != self._theme_id:
             self._theme_id = theme_id
             self.theme_selected.emit(theme_id)
+        self._refresh_remove()
+
+    def _refresh_remove(self) -> None:
+        self.btn_remove_theme.setEnabled(user_themes.is_user(self._theme_id))
+
+    def _add_theme_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Add a Theme File", "", "Theme files (*.amtheme)")
+        if path:
+            self.add_theme_file(Path(path))
+
+    def add_theme_file(self, path: Path) -> Optional[str]:
+        """Add a Theme Studio file's theme, and pick it (previewed now; Save keeps it)."""
+        try:
+            tid, notes = user_themes.add_file(path)
+        except theme_pack.ThemePackError as exc:
+            QMessageBox.warning(self, "Add a Theme File", f"That theme couldn't be added: {exc}")
+            return None
+        old = self.theme_buttons.pop(tid, None)
+        if old is not None:
+            self.theme_group.removeButton(old)
+            self.theme_grid.remove(old)
+        self.theme_grid.add(self._theme_button(tid))
+        self.theme_buttons[tid].setChecked(True)
+        self._on_theme_clicked(tid)
+        if notes:
+            QMessageBox.information(self, "Add a Theme File", "\n".join(notes))
+        return tid
+
+    def _remove_theme(self) -> None:
+        tid = self._theme_id
+        if not user_themes.is_user(tid):
+            return
+        answer = QMessageBox.question(self, "Remove Theme", f"Remove the theme {THEMES[tid]['label']}? (The file it "
+                                      "was added from stays where it is.)")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        button = self.theme_buttons.pop(tid)
+        self.theme_group.removeButton(button)
+        self.theme_grid.remove(button)
+        user_themes.remove(tid)
+        self.theme_buttons["dark"].setChecked(True)
+        self._on_theme_clicked("dark")
 
     def texture_id(self) -> str:
         return self._texture_id

@@ -61,16 +61,19 @@ class DeviceWorker(QObject):
     """Signals emitted from the reader's and the engine's threads (delivered on the UI thread)."""
 
     status = Signal(str)
-    button = Signal(str, bool)
-    dial = Signal(int)
+    button = Signal(str, bool, str)  # (button, pressed, pad)
+    dial = Signal(int, str)
     state = Signal(str, object, int, int, str)
     pin = Signal(object)  # (a Profile action switched mode or profile)
+    overlay = Signal(bool, str)  # (a Show Layout action: show or hide a pad's layout)
 
 
 class KeyDialService(QObject):
     status_changed = Signal(str)
-    button_event = Signal(str, bool)
-    dial_turned = Signal(int)
+    button_event = Signal(str, bool, str)  # (button, pressed, pad)
+    dial_turned = Signal(int, str)
+    pads_changed = Signal()  # (a pad set up for KeyDial, or given its own keys back)
+    overlay_requested = Signal(bool, str)  # (show, pad: "kd100", "ek21" or "both")
     state_changed = Signal(str, object, int, int, str)  # profile, dial mode, index, count, why
     front_changed = Signal(str)  # the profile for the app in front (not counting KeyDial itself)
     paused_changed = Signal(bool)
@@ -94,12 +97,14 @@ class KeyDialService(QObject):
         self.device_worker.dial.connect(self._on_dial)
         self.device_worker.state.connect(self._on_state)
         self.device_worker.pin.connect(self._on_pin_from_key)
+        self.device_worker.overlay.connect(self._on_overlay)
         if output is None:
             from core.keydial.output import SystemOutput
 
             output = SystemOutput()
         self.engine = Engine(self.store.get, output, notify=self._log, own_window=foreground.own_window_in_front,
-                             on_state=self._state_from_engine, on_pin=self._pin_from_engine)
+                             on_state=self._state_from_engine, on_pin=self._pin_from_engine,
+                             on_overlay=self._overlay_from_engine)
         self._apply_mode()
         self.engine.start()
         if reader_factory is None:
@@ -107,8 +112,11 @@ class KeyDialService(QObject):
 
             reader_factory = KD100Reader
         self.reader = reader_factory(self._from_reader, on_status=self._status_from_reader)
+        self._start_devices = start_device
+        self.pad_readers: dict = {}  # (pad id -> its hook reader, for pads set up for KeyDial)
         if start_device:
             self.reader.start()
+            self._start_pad_readers()
         self._front_timer = QTimer(self)
         self._front_timer.setInterval(700)
         self._front_timer.timeout.connect(self._check_front)
@@ -120,9 +128,9 @@ class KeyDialService(QObject):
         from core.keydial.protocol import ButtonEvent
 
         if isinstance(event, ButtonEvent):
-            self.device_worker.button.emit(event.button, event.pressed)
+            self.device_worker.button.emit(event.button, event.pressed, event.pad)
         else:
-            self.device_worker.dial.emit(event.step)
+            self.device_worker.dial.emit(event.step, event.pad)
 
     def _status_from_reader(self, status: str) -> None:
         self.device_worker.status.emit(status)
@@ -132,6 +140,9 @@ class KeyDialService(QObject):
 
     def _pin_from_engine(self, profile: Optional[str]) -> None:
         self.device_worker.pin.emit(profile)
+
+    def _overlay_from_engine(self, show: bool, pad: str) -> None:
+        self.device_worker.overlay.emit(show, pad)
 
     @staticmethod
     def _log(message: str) -> None:
@@ -143,17 +154,21 @@ class KeyDialService(QObject):
         self.status = status
         self.status_changed.emit(status)
 
-    @Slot(str, bool)
-    def _on_button(self, button: str, down: bool) -> None:
-        self.button_event.emit(button, down)
+    @Slot(str, bool, str)
+    def _on_button(self, button: str, down: bool, pad: str) -> None:
+        self.button_event.emit(button, down, pad)
 
-    @Slot(int)
-    def _on_dial(self, step: int) -> None:
-        self.dial_turned.emit(step)
+    @Slot(int, str)
+    def _on_dial(self, step: int, pad: str) -> None:
+        self.dial_turned.emit(step, pad)
 
     @Slot(str, object, int, int, str)
     def _on_state(self, profile: str, mode, index: int, count: int, why: str) -> None:
         self.state_changed.emit(profile, mode, index, count, why)
+
+    @Slot(bool, str)
+    def _on_overlay(self, show: bool, pad: str) -> None:
+        self.overlay_requested.emit(show, pad)
 
     @Slot(object)
     def _on_pin_from_key(self, profile) -> None:
@@ -187,6 +202,72 @@ class KeyDialService(QObject):
     def connected(self) -> bool:
         return self.status == "connected"
 
+    # -- pads besides the KD100 (the EPOMAKER EK21) ---------------------------------------------
+    def pad_info(self, pad: str) -> Optional[dict]:
+        """How a pad was set up for KeyDial ({"fn", "set_up", "backup", "original"}), or None."""
+        return (self.settings.get("pads") or {}).get(pad)
+
+    def pad_status(self, pad: str) -> tuple[str, bool]:
+        """(what to show, good) for a pad."""
+        if pad == "kd100":
+            return self.status_text(), self.connected() and not self.engine.paused
+        from core.keydial import pad_setup
+        from core.keydial.pads import PADS
+
+        model = PADS[pad]
+        short = model.name.split()[-1]
+        if self.engine.paused:
+            return "Paused", False
+        on_usb = pad_setup.connected(model)
+        if self.pad_info(pad) is None:
+            return (f"{short} not set up yet" if on_usb else f"No {short} found"), False
+        return (f"{short} connected (USB)" if on_usb else f"{short} ready (wireless, or unplugged)"), True
+
+    def _start_pad_readers(self) -> None:
+        from core.keydial.hook_reader import PadHookReader
+        from core.keydial.pads import PADS
+
+        for pad, model in PADS.items():
+            if self.pad_info(pad) is not None and pad not in self.pad_readers:
+                reader = PadHookReader(model, self._from_reader)
+                reader.start()
+                self.pad_readers[pad] = reader
+
+    def _stop_pad_reader(self, pad: str) -> None:
+        reader = self.pad_readers.pop(pad, None)
+        if reader is not None:
+            reader.stop()
+
+    def set_up_pad(self, pad: str, fn: str, progress=lambda message: None, base2: str = "numpad") -> None:
+        """Give the pad KeyDial's codes (raises pad_setup.PadSetupError), then start reading it."""
+        from core.keydial import pad_setup
+        from core.keydial.pads import PADS
+
+        info = pad_setup.set_up(PADS[pad], fn, progress=progress, base2=base2)
+        pads = dict(self.settings.get("pads") or {})
+        pads[pad] = info
+        self.set_setting("pads", pads)
+        if self._start_devices:
+            self._start_pad_readers()
+        self.pads_changed.emit()
+
+    def restore_pad(self, pad: str) -> None:
+        """Give the pad its own keys back (raises pad_setup.PadSetupError); KeyDial stops reading it."""
+        from core.keydial import pad_setup
+        from core.keydial.pads import PADS
+
+        self._stop_pad_reader(pad)
+        try:
+            pad_setup.restore(PADS[pad])
+        except Exception:
+            if self._start_devices and self.pad_info(pad) is not None:
+                self._start_pad_readers()
+            raise
+        pads = dict(self.settings.get("pads") or {})
+        pads.pop(pad, None)
+        self.set_setting("pads", pads)
+        self.pads_changed.emit()
+
     # -- profiles --------------------------------------------------------------------------------
     def document(self) -> tuple[dict, Optional[str]]:
         doc, error = store.load_document()
@@ -209,8 +290,8 @@ class KeyDialService(QObject):
         self.profiles_changed.emit()
         return None
 
-    def mode_index(self, profile: str, count: int) -> int:
-        return self.engine._dial_mode.get(profile, 0) % count if count else 0
+    def mode_index(self, profile: str, count: int, pad: str = "kd100") -> int:
+        return self.engine.mode_index(profile, pad, count)
 
     # -- settings --------------------------------------------------------------------------------
     def set_setting(self, key: str, value: Any) -> None:
@@ -276,6 +357,8 @@ class KeyDialService(QObject):
         self._front_timer.stop()
         try:
             self.reader.stop()
+            for pad in list(self.pad_readers):
+                self._stop_pad_reader(pad)
         finally:
             self.engine.stop()  # (lets go of any keys a Hold Keys action still holds)
 
@@ -293,6 +376,8 @@ class KeyDialApp(QObject):
         self.popup = ProfilePopup()
         self.popup.place = service.settings.get("popup_place", "bottom")
         service.state_changed.connect(self._on_state)
+        service.overlay_requested.connect(self._on_overlay)
+        self.overlay = None
         service.status_changed.connect(self._refresh_tray)
         service.paused_changed.connect(self._refresh_tray)
         service.profiles_changed.connect(self._refresh_profiles_menu)
@@ -452,6 +537,19 @@ class KeyDialApp(QObject):
             self.popup.place = self.service.settings.get("popup_place", "bottom")
             self.popup.show_state(profile, mode, index, count)
 
+    @Slot(bool, str)
+    def _on_overlay(self, show: bool, pad: str) -> None:
+        """A Show Layout key: the pad's layout in the middle of the screen (or hidden again)."""
+        if not show:
+            if self.overlay is not None:
+                self.overlay.hide()
+            return
+        if self.overlay is None:
+            from ui.keydial_overlay import LayoutOverlay
+
+            self.overlay = LayoutOverlay(self.service)
+        self.overlay.show_pads(pad)
+
     @Slot(QSystemTrayIcon.ActivationReason)
     def _on_tray(self, reason) -> None:
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -483,6 +581,8 @@ class KeyDialApp(QObject):
             self.editor.allow_close = True
             self.editor.close()
         self.popup.hide()
+        if self.overlay is not None:
+            self.overlay.hide()
         self.tray.hide()
         self.service.shutdown()
         if self.server is not None:
@@ -581,8 +681,19 @@ def run_self_test(log_path: Optional[str]) -> int:
                 service.set_mode("manual")
                 service.set_mode("auto")
                 keydial.popup.show_state("Maya", "Zoom", 0, 4)
+                keydial._on_overlay(True, "both")  # (Show Layout's overlay)
+                keydial._on_overlay(False, "both")
                 dialog = AddProgramDialog(window)
                 dialog.deleteLater()
+                window.show_pad("ek21")  # (the EPOMAKER EK21: its picture and its dialogs)
+                for button in ("N7", "DIAL", None):
+                    window.select(button)
+                from core.keydial.pads import EK21
+                from ui.keydial_pad_setup import CheckKeysDialog, SetUpPadDialog
+
+                for made in (SetUpPadDialog(service, EK21, window), CheckKeysDialog(service, EK21, window, connect=False)):
+                    made.reject()
+                window.show_pad("kd100")
                 window.grab()
                 window.allow_close = True
                 window.close()
@@ -611,17 +722,17 @@ def run_self_test(log_path: Optional[str]) -> int:
 def set_up(app: QApplication) -> None:
     """KeyDial's look and behaviour (the self-test runs this too, so a build missing a library it
     needs fails there, not on your PC)."""
-    from core.settings import get_theme
-    from ui import main_thread_gc
+    from ui import main_thread_gc, user_themes
     from ui.animations import install_popup_animations
-    from ui.themes import apply_theme
+    from ui.keydial_look import apply_keydial_theme
     from ui.views import install_view_effects
 
     app.setApplicationName("KeyDial")
     app.setStyle("Fusion")
     app.setQuitOnLastWindowClosed(False)  # (it lives in the tray)
     app.setWindowIcon(duotone_icon("keydial"))
-    apply_theme(get_theme(), app, thumbnails=False)  # (Asset Manager's theme)
+    user_themes.load_all(colours_only=True)  # (themes made in the Theme Studio: their colours)
+    apply_keydial_theme(store.load_settings(), app)  # (its own pick, or Asset Manager's theme)
     install_popup_animations(app)
     install_view_effects(app)
     main_thread_gc.install(app)

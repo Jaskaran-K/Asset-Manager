@@ -411,7 +411,7 @@ def test_editor_changes_are_saved_and_used(qapp, service):
     window.save_now()
     assert service.store.get().profile_for("krita.exe").name == "Default"
     # A key pressed on the KD100 lights up in the picture
-    service.device_worker.button.emit("K3", True)
+    service.device_worker.button.emit("K3", True, "kd100")
     assert wait_until(lambda: "K3" in window.device._pressed)
     window.grab()
     window.allow_close = True
@@ -445,7 +445,7 @@ def _restore_message_box():
 
 def test_events_from_the_reader_thread_reach_the_ui(qapp, service):
     events, states = [], []
-    service.button_event.connect(lambda b, d: events.append((b, d)))
+    service.button_event.connect(lambda b, d, pad: events.append((b, d)))
     service.state_changed.connect(lambda *a: states.append(a))
     thread = threading.Thread(target=lambda: (service._from_reader(ButtonEvent("DIAL", True)),
                                               service._from_reader(ButtonEvent("DIAL", False)),
@@ -607,6 +607,9 @@ def test_combos_are_sent_like_a_hand_presses_them(monkeypatch):
     assert [s[0] for s in sent] == ["down", "down", "down", "up", "up", "up"]
     assert sent[0][1] == Key.ctrl_l and sent[1][1] == Key.shift_l  # (left ones: as a keyboard sends them)
     assert sum(waits) >= output.KEY_HOLD and len(waits) == 5 and sum(waits) < 0.05
+    waits.clear()
+    out.tap_combo(("]",))  # (one key: a dial step, say)
+    assert waits == [output.KEY_HOLD_SINGLE] and output.KEY_HOLD_SINGLE * 50 < 0.5  # (50 steps a second fit easily)
 
 
 def test_a_shortcut_of_only_ctrl_is_held_with_the_next_key():

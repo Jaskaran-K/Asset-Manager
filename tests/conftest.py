@@ -77,6 +77,15 @@ def isolated_user_data(tmp_path, monkeypatch):
     monkeypatch.setattr(keydial_store, "DATA_DIR", data / "keydial")
     monkeypatch.setattr(keydial_autostart, "_registry", FakeRunKey())
     monkeypatch.setattr(keydial_autostart, "_schtasks", FakeTasks())
+    # ... and never a real pad: no test can write to a plugged-in EPOMAKER EK21 (tests that want one fake it)
+    from core.keydial import pad_setup as keydial_pad_setup, via as keydial_via
+
+    monkeypatch.setattr(keydial_via, "find", lambda vendor_id, product_id: None)
+    monkeypatch.setattr(keydial_pad_setup, "find", lambda vendor_id, product_id: None)
+    # Themes added from Theme Studio files: a folder of the test's own (and none left behind for the next test)
+    from ui import user_themes
+
+    monkeypatch.setattr(user_themes, "THEMES_DIR", data / "themes")
     monkeypatch.setattr(course_unzip, "to_recycle_bin", to_test_bin)
     monkeypatch.setattr(pdf_notes, "NOTES_DIR", data / "pdf-notes")
     monkeypatch.setattr(video_tools, "CACHE_ROOT", data / "cache")
@@ -115,6 +124,7 @@ def isolated_user_data(tmp_path, monkeypatch):
 
     windows_before = {id(w) for w in QApplication.topLevelWidgets()} if QApplication.instance() else set()
     yield data
+    user_themes.forget_all()
     # A closed Artbook panel still has its autosave timer, and background jobs may still be
     # running: they'd write into the *next* test's folders (paths are read when they run)
     app = QApplication.instance()

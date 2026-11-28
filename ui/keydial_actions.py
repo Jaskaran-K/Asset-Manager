@@ -37,10 +37,12 @@ KIND_NAMES = {
     "macro": ("Macro", "Several steps in a row"),
     "dial_mode": ("Dial Mode", "Switch the dial to its next mode, or to one by name"),
     "profile": ("Profile", "Switch profile: the next or previous one, or one by name (manual mode), or back to auto mode"),
+    "layer": ("Layer", "Use another of the profile's layers: while held, until pressed again, or until another key switches"),
+    "show_layout": ("Show Layout", "Show a pad's layout on screen (what each key does now): while held, or until pressed again"),
     "delay": ("Wait", "Wait a moment (between a macro's steps)"),
     "none": ("Nothing", "Do nothing"),
 }
-KEY_KINDS = ("keys", "hold", "text", "scroll", "launch", "macro", "dial_mode", "profile", "none")
+KEY_KINDS = ("keys", "hold", "text", "scroll", "launch", "macro", "dial_mode", "profile", "layer", "show_layout", "none")
 TURN_KINDS = ("keys", "scroll", "text", "macro", "profile", "none")
 STEP_KINDS = ("keys", "text", "launch", "delay")
 
@@ -420,6 +422,39 @@ class ActionEditor(QWidget):
                                     "Auto Mode goes back to following the app in front.", page))
         return page
 
+    def _combo(self, page: QWidget, tip: str, items) -> QComboBox:
+        combo = QComboBox(page)
+        combo.setToolTip(tip)
+        for value, text in items:
+            combo.addItem(text, value)
+        combo.activated.connect(self._emit)
+        return combo
+
+    def _make_layer(self) -> QWidget:
+        page, column = self._column()
+        self.layer_combo = self._combo(page, "Which layer", [(n, f"Layer {n}") for n in (2, 3, 4, 1)])
+        self.layer_mode = self._combo(page, "How the key works", [
+            ("hold", "While the key is held"), ("toggle", "Press to switch, press again to come back"),
+            ("switch", "Press to switch (another key brings you back)")])
+        column.addWidget(self.layer_combo)
+        column.addWidget(self.layer_mode)
+        column.addWidget(self._hint("Pick the layer's keys with the Layer tabs above the pad: keys a layer doesn't set "
+                                    "do what they do on layer 1.", page))
+        return page
+
+    def _make_show_layout(self) -> QWidget:
+        page, column = self._column()
+        self.show_pad_combo = self._combo(page, "Which pad's layout", [
+            ("this", "This pad's layout"), ("kd100", "The KD100's layout"), ("ek21", "The EK21's layout"),
+            ("both", "Both pads")])
+        self.show_mode = self._combo(page, "How the key works", [
+            ("hold", "While the key is held"), ("toggle", "Press to show, press again to hide")])
+        column.addWidget(self.show_pad_combo)
+        column.addWidget(self.show_mode)
+        column.addWidget(self._hint("Shows what each key does in the profile in use (for the app in front), in the "
+                                    "middle of the screen; keys light up as you press them.", page))
+        return page
+
     def _make_delay(self) -> QWidget:
         page, column = self._column()
         self.delay_spin = QSpinBox(page)
@@ -499,6 +534,14 @@ class ActionEditor(QWidget):
                 self.profile_combo.addItem(f"Profile: {target}", target)
                 index = self.profile_combo.count() - 1
             self.profile_combo.setCurrentIndex(index)
+        elif kind == "layer":
+            spec = spec if isinstance(spec, dict) else {"layer": 2, "mode": "hold"}
+            self.layer_combo.setCurrentIndex(max(0, self.layer_combo.findData(spec["layer"])))
+            self.layer_mode.setCurrentIndex(max(0, self.layer_mode.findData(spec.get("mode", "hold"))))
+        elif kind == "show_layout":
+            spec = spec if isinstance(spec, dict) else {"show_layout": "this", "mode": "hold"}
+            self.show_pad_combo.setCurrentIndex(max(0, self.show_pad_combo.findData(spec["show_layout"])))
+            self.show_mode.setCurrentIndex(max(0, self.show_mode.findData(spec.get("mode", "hold"))))
         elif kind == "delay":
             self.delay_spin.setValue(int(spec["delay"]) if isinstance(spec, dict) else 50)
 
@@ -537,6 +580,10 @@ class ActionEditor(QWidget):
             return {"dial_mode": self.mode_combo.currentData() or "next"}
         if kind == "profile":
             return {"profile": self.profile_combo.currentData() or "next"}
+        if kind == "layer":
+            return {"layer": self.layer_combo.currentData(), "mode": self.layer_mode.currentData()}
+        if kind == "show_layout":
+            return {"show_layout": self.show_pad_combo.currentData(), "mode": self.show_mode.currentData()}
         if kind == "delay":
             return {"delay": self.delay_spin.value()}
         return None

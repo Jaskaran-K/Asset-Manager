@@ -346,6 +346,10 @@ SHORTCUTS: tuple[Shortcut, ...] = (
     Shortcut("keydial.record", KEYDIAL, "Macro: Record, then type", "Each shortcut becomes a step, pauses become waits; click Stop when done"),
     Shortcut("keydial.reorder", KEYDIAL, "Drag a macro step or a dial mode", "Put it in a new place in the order"),
     Shortcut("keydial.profile_menu", KEYDIAL, "Right-click a profile", "Duplicate or delete it"),
+    Shortcut("keydial.pad_switch", KEYDIAL, "Click KD100 / EK21", "Show and change that pad's layout (pressing a key on a pad shows it too)"),
+    Shortcut("keydial.pad_check", KEYDIAL, "Set Up Pad / Pad...: Check Keys", "Press the pad's keys: each lights up, several held at once all do"),
+    Shortcut("keydial.layer_tabs", KEYDIAL, "Click Layer 1 - 4 over the pad", "Show and change that layer's keys (keys it leaves unset do what layer 1 does)"),
+    Shortcut("keydial.via_pick", KEYDIAL, "The pad's own keys: click a key, then a code", "Writes that code to the pad on the layer shown (over USB)"),
     Shortcut("keydial.tray", KEYDIAL, "Click the tray icon", "Open KeyDial (right-click: pause, Auto / Manual mode, settings, quit)"),
 
     Shortcut("video.play_pause", VIDEO, "Space", "Play / pause", "Space"),

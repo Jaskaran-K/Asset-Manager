@@ -15,6 +15,8 @@ Config forms (anywhere an action is expected):
     {"macro": [step, step, ...]}              run steps in order (any of the above except hold)
     {"dial_mode": "next" | "prev" | "<mode name>"}  switch the dial's mode
     {"profile": "next" | "prev" | "auto" | "<profile name>"}  manual mode with that profile (or back to auto)
+    {"layer": 2, "mode": "hold" | "toggle" | "switch"}  another of the profile's 4 layers (1 is the usual one)
+    {"show_layout": "this" | "kd100" | "ek21" | "both", "mode": "hold" | "toggle"}  show a pad's layout on screen
 """
 from __future__ import annotations
 
@@ -76,10 +78,28 @@ class ProfileSwitch:
     target: str  # "next", "prev", "auto" or a profile name
 
 
-Action = Union[Keys, Hold, Text, Scroll, Launch, Delay, Macro, DialMode, ProfileSwitch]
+@dataclass(frozen=True)
+class Layer:
+    layer: int  # 1..4
+    mode: str = "hold"  # "hold": while the key is; "toggle": press again to come back; "switch": stays
 
-_PRIMARY = ("keys", "hold", "text", "scroll", "hscroll", "launch", "delay", "macro", "dial_mode", "profile")
-_ALLOWED_EXTRA = {"scroll": {"with"}, "hscroll": {"with"}, "launch": {"args"}}
+
+@dataclass(frozen=True)
+class ShowLayout:
+    pad: str = "this"  # "this" (the pad pressed), "kd100", "ek21" or "both"
+    mode: str = "hold"  # "hold": while the key is; "toggle": press again to hide
+
+
+Action = Union[Keys, Hold, Text, Scroll, Launch, Delay, Macro, DialMode, ProfileSwitch, Layer, ShowLayout]
+
+LAYERS = (1, 2, 3, 4)
+LAYER_MODES = ("hold", "toggle", "switch")
+SHOW_PADS = ("this", "kd100", "ek21", "both")
+SHOW_MODES = ("hold", "toggle")
+
+_PRIMARY = ("keys", "hold", "text", "scroll", "hscroll", "launch", "delay", "macro", "dial_mode", "profile", "layer",
+            "show_layout")
+_ALLOWED_EXTRA = {"scroll": {"with"}, "hscroll": {"with"}, "launch": {"args"}, "layer": {"mode"}, "show_layout": {"mode"}}
 
 
 def _combo(value: Any, where: str) -> tuple[str, ...]:
@@ -157,11 +177,23 @@ def parse_action(spec: Any, where: str = "action", *, in_macro: bool = False) ->
         if not isinstance(value, str) or not value:
             raise ConfigError(f"{where}: profile must be 'next', 'prev', 'auto' or a profile name")
         return ProfileSwitch(value)
+    if kind in ("layer", "show_layout") and in_macro:
+        raise ConfigError(f"{where}: {kind!r} can't be used inside a macro")
+    if kind == "layer":
+        mode = spec.get("mode", "hold")
+        if value not in LAYERS or isinstance(value, bool) or mode not in LAYER_MODES:
+            raise ConfigError(f"{where}: layer must be 1 to 4, mode 'hold', 'toggle' or 'switch'")
+        return Layer(value, mode)
+    if kind == "show_layout":
+        mode = spec.get("mode", "hold")
+        if value not in SHOW_PADS or mode not in SHOW_MODES:
+            raise ConfigError(f"{where}: show_layout must be 'this', 'kd100', 'ek21' or 'both', mode 'hold' or 'toggle'")
+        return ShowLayout(value, mode)
     raise AssertionError(kind)
 
 
 # -- the editor: what kind an action (as saved) is, and how it's described ---------------------
-KINDS = ("keys", "hold", "text", "scroll", "launch", "macro", "dial_mode", "profile", "none")
+KINDS = ("keys", "hold", "text", "scroll", "launch", "macro", "dial_mode", "profile", "layer", "show_layout", "none")
 
 
 def kind_of(spec: Any) -> str:
@@ -171,7 +203,7 @@ def kind_of(spec: Any) -> str:
     if isinstance(spec, str):
         return "keys"
     if isinstance(spec, dict):
-        for kind in ("keys", "hold", "text", "launch", "macro", "dial_mode", "profile", "delay"):
+        for kind in ("keys", "hold", "text", "launch", "macro", "dial_mode", "profile", "layer", "show_layout", "delay"):
             if kind in spec:
                 return kind
         if "scroll" in spec or "hscroll" in spec:
@@ -228,6 +260,12 @@ def describe(spec: Any) -> str:
     if kind == "profile":
         target = spec["profile"]
         return {"next": "Next profile", "prev": "Previous profile", "auto": "Auto mode"}.get(target, f"Profile: {target}")
+    if kind == "layer":
+        how = {"hold": "while held", "toggle": "press again: back", "switch": ""}[spec.get("mode", "hold")]
+        return f"Layer {spec['layer']}" + (f" ({how})" if how else "")
+    if kind == "show_layout":
+        which = {"this": "", "kd100": " (KD100)", "ek21": " (EK21)", "both": " (both pads)"}[spec["show_layout"]]
+        return "Show layout" + which
     if kind == "delay":
         return f"Wait {spec['delay']} ms"
     return str(spec)

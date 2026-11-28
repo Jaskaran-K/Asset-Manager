@@ -579,11 +579,16 @@ def remove_unused_category_icons(categories: list[dict[str, Any]]) -> None:
 # ----------------------------------------------------------------------
 def get_theme() -> str:
     theme = _load_raw_config().get("theme")
-    return theme if theme in THEME_IDS else DEFAULT_THEME
+    return theme if theme in THEME_IDS or _is_user_theme(theme) else DEFAULT_THEME
 
 
 def set_theme(theme_id: str) -> None:
-    _update_config("theme", theme_id if theme_id in THEME_IDS else DEFAULT_THEME)
+    _update_config("theme", theme_id if theme_id in THEME_IDS or _is_user_theme(theme_id) else DEFAULT_THEME)
+
+
+def _is_user_theme(theme_id: Any) -> bool:
+    """A theme added from a Theme Studio file (ui.user_themes: "user:<name>")."""
+    return isinstance(theme_id, str) and theme_id.startswith("user:") and len(theme_id) > 5
 
 
 MOTION_MODES = ("auto", "on", "off")  # auto: follow Windows' "Animation effects" setting

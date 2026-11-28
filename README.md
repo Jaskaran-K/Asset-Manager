@@ -140,7 +140,8 @@ the app starts from that copy and notes it in the crash log.
 - **Your own themes:** the **Theme Studio** (Start menu: Asset Manager Theme Studio, or
   `AssetManager.exe --theme-studio`) is a separate window for making themes and backgrounds. You edit every
   colour with a live preview of the app, and make background patterns or tiles from your own images. It
-  saves `.amtheme` files and never changes the app's settings. See **Settings > Guide > Theme Studio**.
+  saves `.amtheme` files and never changes the app's settings. **Settings > Appearance > Add a Theme File...**
+  adds one as a theme beside the built-in ones (KeyDial gets it too). See **Settings > Guide > Theme Studio**.
 - **Help:** **Settings > Guide** has the Artbook guide, the Theme Studio guide and this Read Me, right in the app.
 - **Settings** lists its pages with an icon each, under General and Guide. Pages of settings show each one as a
   card (its name and a line on what it does, its control beside it), and every page scrolls when the window
@@ -497,6 +498,27 @@ page as `KeyDial.exe`.
 - **The dial:** each profile has its own modes (Maya: Zoom, Timeline, Keyframes, Undo / Redo). Pressing the dial
   steps to the next one, and a pop-up at the bottom of the screen says which mode is on. The pop-up never takes the
   focus. **Settings** moves it to the top, or turns it off.
+- **EPOMAKER EK21:** KeyDial works with the EK21 number pad too (20 keys and a knob, every key held reported).
+  Switch the editor to it at the top (**KD100 | EK21**); every profile has a layout for each pad. With the EK21 on
+  its USB cable, **Set Up Pad...** backs it up, then gives each key a code no keyboard sends, which KeyDial catches
+  so apps never see them. You pick what Fn does: keep it as Fn, tap for KeyDial and hold for Fn (2.4G / Bluetooth
+  switching stays on Fn + key), or all 20 keys for KeyDial. **Check Keys** lights each key as you press it. Set up
+  once, it works over 2.4G and Bluetooth too. **Pad... > Give Normal Keys Back** writes the backup back, making it a
+  plain number pad again (do it before uninstalling KeyDial: set up, its keys do nothing without KeyDial). Only the
+  EK21 is ever written to; other keyboards are never touched.
+- **Layers:** every profile has 4 layers on each pad (the tabs over the pad). A key set to **Layer** opens another
+  while held, until it's pressed again, or until another key switches back; keys a layer doesn't set do what they do
+  on layer 1. The pop-up says which layer is on.
+- **Show Layout:** a key set to it shows a pad's layout in the middle of the screen (this pad, the KD100, the EK21,
+  or both): what each key does in the profile in use, on the layer it's on, lighting up as keys are pressed. It shows
+  while the key is held, or until it's pressed again.
+- **The EK21's own layers:** at set up, its second base layer (Fn + 9) can stay a plain number pad, so Fn + 9 flips
+  the pad between KeyDial and ordinary numbers. **Pad... > The Pad's Own Keys** is a VIA editor: every layer of the
+  pad's keymap (its Fn layers: 2.4G, Bluetooth, battery, lighting), the knob on each layer and the lighting, written to
+  the pad as soon as they're picked (over USB). Undo My Changes puts back what it had when the editor opened.
+- **Look:** **Settings > Look...** picks KeyDial's theme: the same as Asset Manager's, a built-in one, or your own
+  made in the Theme Studio (**Add a Theme File...**; **Make a Theme in the Theme Studio...** opens it). Themes added
+  here or in Asset Manager's Settings > Appearance show in both.
 - **Saving:** every change works straight away. The profiles are kept in `%APPDATA%\KeyDial\profiles.json`; you can
   edit it by hand, and KeyDial reloads it when it's saved. A broken edit keeps the last good one working.
 - **Tray menu:** Open KeyDial, **Pause** (the keys do nothing until you resume), **Auto Mode** / **Manual Mode** and

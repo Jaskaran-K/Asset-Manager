@@ -27,7 +27,6 @@ from typing import Any, Optional
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice
 from PySide6.QtGui import QColor, QImage
 
-from ui import pattern_tiles
 from ui.themes import DEFAULT_THEME, THEMES, parse_color
 
 FORMAT = "asset-manager-theme"
@@ -134,6 +133,8 @@ def background_ink(background: dict[str, Any], ink: QColor) -> QColor:
 
 def clean_background(data: Any, notes: Optional[list[str]] = None) -> dict[str, Any]:
     """A background as read from a file, with every setting checked (unknown or damaged: none)."""
+    from ui import pattern_tiles  # (here, not at the top: it needs numpy, which KeyDial's build leaves out)
+
     notes = notes if notes is not None else []
     if not isinstance(data, dict):
         return {"kind": "none"}
@@ -176,8 +177,9 @@ def clean_background(data: Any, notes: Optional[list[str]] = None) -> dict[str, 
     return {"kind": "none"}
 
 
-def load(path: Path) -> tuple[ThemePack, list[str]]:
-    """A theme file, and notes on anything in it that was left out (raises ThemePackError)."""
+def load(path: Path, colours_only: bool = False) -> tuple[ThemePack, list[str]]:
+    """A theme file, and notes on anything in it that was left out (raises ThemePackError).
+    colours_only: its background is left out (KeyDial: reading one needs numpy)."""
     path = Path(path)
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
@@ -207,7 +209,8 @@ def load(path: Path) -> tuple[ThemePack, list[str]]:
         notes.append(f"Colours that couldn't be read, so the base theme's are used: {', '.join(damaged)}.")
     if missing:
         notes.append(f"Colours it didn't have, so the base theme's are used: {', '.join(missing)}.")
-    pack = ThemePack(name.strip()[:MAX_NAME], base, kept, clean_background(data.get("background"), notes))
+    background = {"kind": "none"} if colours_only else clean_background(data.get("background"), notes)
+    pack = ThemePack(name.strip()[:MAX_NAME], base, kept, background)
     return pack, notes
 
 
@@ -231,6 +234,8 @@ def png_text(image: QImage) -> str:
 
 def render_background(background: dict[str, Any], ink: QColor, scale: int = 1) -> Optional[QImage]:
     """The background's tile at 1x / 2x; None for none."""
+    from ui import pattern_tiles
+
     kind = background.get("kind")
     if kind == "builtin":
         from ui.backgrounds import render_tile

@@ -1545,6 +1545,9 @@ def run(argv: list[str]) -> int:
 
     app = QApplication.instance() or QApplication(argv)
     app.setStyle("Fusion")
+    from ui import user_themes
+
+    user_themes.load_all()
     apply_theme(get_theme(), app)  # (the studio's own look: the app's theme; never changed here)
     install_popup_animations(app)
     install_view_effects(app)

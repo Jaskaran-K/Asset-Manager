@@ -167,11 +167,48 @@ BROWSERS = _profile("Browsers", ["@browsers"], [
     _mode("Zoom", "ctrl+plus", "ctrl+minus"),
 ])
 
+# -- the EPOMAKER EK21 (core.keydial.pads) ------------------------------------------------------
+# An app's EK21 layout is its KD100 one, key for key: the KD100's four columns sit on the EK21's number
+# pad (its tall key on Enter, its wide one on 0), the KD100's K12 on Tab; Back deletes, and a Fn tap
+# does nothing until it's set (held, Fn is the pad's own).
+KD100_TO_EK21 = {"K1": "NUM", "K2": "DIV", "K3": "MUL", "K4": "SUB", "K5": "N7", "K6": "N8", "K7": "N9", "K8": "ADD",
+                 "K9": "N4", "K10": "N5", "K11": "N6", "K12": "TAB", "K13": "N1", "K14": "N2", "K15": "N3",
+                 "K16": "ENTER", "K17": "N0", "K18": "DOT", "DIAL": "DIAL"}
+
+
+def ek21_from_kd100(section: dict, extras: bool = True) -> dict:
+    """A profile's EK21 layout made from its KD100 one (its own keys only: the rest are inherited)."""
+    out: dict[str, Any] = {
+        "buttons": {KD100_TO_EK21[b]: copy.deepcopy(a) for b, a in (section.get("buttons") or {}).items() if b in KD100_TO_EK21},
+        "labels": {KD100_TO_EK21[b]: n for b, n in (section.get("labels") or {}).items() if b in KD100_TO_EK21},
+    }
+    if extras:
+        out["buttons"].update({"BACK": "delete", "FN": "none"})
+        out["labels"].update({"BACK": "Delete", "FN": ""})
+    if "dial" in section:
+        out["dial"] = copy.deepcopy(section["dial"])
+    return out
+
+
+EK21_DEFAULT = {  # (the EK21's own number pad, as printed on it)
+    "labels": {"FN": "", "TAB": "Tab", "BACK": "Back", "NUM": "Esc", "DIV": "/", "MUL": "*", "SUB": "-", "N7": "7",
+               "N8": "8", "N9": "9", "ADD": "+", "N4": "4", "N5": "5", "N6": "6", "N1": "1", "N2": "2", "N3": "3",
+               "ENTER": "Enter", "N0": "0", "DOT": "."},
+    "buttons": {"FN": "none", "TAB": "tab", "BACK": "backspace", "NUM": "esc", "DIV": "num_div", "MUL": "num_mul",
+                "SUB": "num_sub", "N7": "num7", "N8": "num8", "N9": "num9", "ADD": "num_add", "N4": "num4",
+                "N5": "num5", "N6": "num6", "N1": "num1", "N2": "num2", "N3": "num3", "ENTER": "enter", "N0": "num0",
+                "DOT": "num_dot", "DIAL": {"dial_mode": "next"}},
+    "dial": copy.deepcopy(DEFAULT_DIAL),
+}
+DEFAULT["pads"] = {"ek21": copy.deepcopy(EK21_DEFAULT)}
+for _preset in (MAYA, ZBRUSH, PAINTER, PHOTOSHOP, BLENDER, TOOLBAG, MULTIMEDIA, BROWSERS):
+    _preset["pads"] = {"ek21": ek21_from_kd100(_preset)}
+
 # (in the order "Add Profile for..." lists them: Maya first)
 APP_PRESETS = (MAYA, ZBRUSH, PAINTER, PHOTOSHOP, BLENDER, TOOLBAG, MULTIMEDIA, BROWSERS)
 
 # profiles.json's "starter" number: what an older file is upgraded from (store.upgrade_document)
-STARTER_VERSION = 2
+STARTER_VERSION = 3
 
 
 def starter_document() -> dict:

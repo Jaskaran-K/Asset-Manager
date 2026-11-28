@@ -68,7 +68,11 @@ drawn in, unless you give them their own tint.
 
 - **Save** (**Ctrl+S**) / **Save As...** (**Ctrl+Shift+S**) writes the `.amtheme` file;
   **Open...** (**Ctrl+O**) opens one again. If you close with unsaved changes, it asks first.
-- To get a theme into the app, hand over the `.amtheme` file. **Copy for the App** copies the
-  theme's colours in the form the app's code uses (`ui/themes.py`).
+- **Use it:** in Asset Manager, **Settings > Appearance > Add a Theme File...** adds the `.amtheme`
+  file as a theme of its own (colours and background), beside the built-in ones; **Remove** takes it
+  out again. KeyDial lists it too (**Settings > Look...**), with its colours. Added themes are kept in
+  `%LOCALAPPDATA%\AssetManager\themes`.
+- To make it one of the app's built-in themes, **Copy for the App** copies the theme's colours in the
+  form the app's code uses (`ui/themes.py`).
 - A theme file holds only colours, settings and the background picture. When it's opened, every
   colour is checked; anything damaged falls back to the base theme's, and the studio says which.

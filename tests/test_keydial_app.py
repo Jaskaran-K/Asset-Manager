@@ -452,9 +452,11 @@ def test_events_from_the_reader_thread_reach_the_ui(qapp, service):
                                               service._status_from_reader("connected")))
     thread.start()
     thread.join()
-    assert wait_until(lambda: len(events) == 2 and service.status == "connected" and states)
+    # (the engine reports the profile, then the dial's step, on its own thread: wait for the step itself)
+    assert wait_until(lambda: len(events) == 2 and service.status == "connected"
+                      and any(state[4] == "dial" for state in states))
     assert events == [("DIAL", True), ("DIAL", False)]
-    assert states[-1][4] == "dial"  # (the dial stepped to its next mode)
+    assert [state[4] for state in states] == ["profile", "dial"]  # (the dial stepped to its next mode)
 
 
 def test_popup_never_takes_focus(qapp):
